@@ -25,6 +25,11 @@ Narration never goes to GitHub. Segments render video-only and the voice is muxe
 4. **Download and mux**: `gh release download <tag> -R <owner>/<film-repo> -D segs`, concat the
    segments in order with ffmpeg, then mux the narration over the result.
 
+Every segment is uploaded twice: the full-quality `seg_NN.mp4` and a `preview_NN.mp4` at 854x480
+(CRF 30, ~200 kbps, no audio, about 0.5-1 MB per segment). To show someone the film quickly,
+download the previews instead, concat them with `-c copy` and mux the narration - that is seconds
+of work with no re-encode, against ten minutes to re-encode the 350 MB master.
+
 `tools/assemble.sh` in the film repo does the concat and the mux if `data/mix.wav` is present
 locally.
 
