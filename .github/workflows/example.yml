@@ -68,6 +68,6 @@ jobs:
         if: always()
         with:
           name: example-seg
-          path: renders/seg.mp4
+          path: renders/
           retention-days: 1
           if-no-files-found: ignore
