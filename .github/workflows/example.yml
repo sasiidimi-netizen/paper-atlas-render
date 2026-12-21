@@ -23,10 +23,28 @@ jobs:
         run: |
           echo "runner=$(hostname)"; echo "nproc=$(nproc)"; free -m | head -2; node -v
           (google-chrome --version || google-chrome-stable --version || chromium --version) 2>&1 | head -2
-      - name: ffmpeg
+      - name: ffmpeg from cache
+        id: ffcache
+        uses: actions/cache@v4
+        with:
+          path: ~/ffmpeg-bin
+          key: ffmpeg-btbn-linux64-gpl-v1
+      - name: ffmpeg download (cache miss only)
+        if: steps.ffcache.outputs.cache-hit != 'true'
         run: |
-          S=$(date +%s); sudo apt-get update -qq >/dev/null 2>&1; sudo apt-get install -y -qq ffmpeg >/dev/null 2>&1; E=$(date +%s)
-          echo "FFMPEG_INSTALL_SECONDS=$((E-S))"; ffmpeg -version | head -1
+          S=$(date +%s)
+          mkdir -p ~/ffmpeg-bin
+          curl -sL -o /tmp/ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+          tar -xJf /tmp/ff.tar.xz -C /tmp
+          cp /tmp/ffmpeg-master-latest-linux64-gpl/bin/ffmpeg /tmp/ffmpeg-master-latest-linux64-gpl/bin/ffprobe ~/ffmpeg-bin/
+          chmod +x ~/ffmpeg-bin/*
+          echo "FFMPEG_FETCH_SECONDS=$(( $(date +%s) - S ))"
+      - name: ffmpeg ready
+        run: |
+          echo "$HOME/ffmpeg-bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/ffmpeg-bin:$PATH"
+          ffmpeg -version | head -1
+          echo "cache_hit=${{ steps.ffcache.outputs.cache-hit }}"
       - name: render
         env:
           ASPECT_RATIO: ${{ inputs.aspect }}

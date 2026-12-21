@@ -9,6 +9,10 @@
 #
 # Audio never goes near this: segments render video-only (--noaudio), and the narration is
 # muxed locally afterwards.
+#
+# Segment count: leave it at 20. GitHub Free allows 20 concurrent jobs, so 20 segments is
+# exactly one wave - no job waits for a slot and nothing idles. Fewer leaves cores unused;
+# more adds a second wave that mostly sits empty. `seconds: auto` splits the film evenly.
 name: film
 on:
   workflow_dispatch:
@@ -16,15 +20,15 @@ on:
       film_repo:
         description: 'owner/repo of the private film'
         default: ''
-      segments:
-        description: 'number of segments'
-        default: '57'
-      seconds:
-        description: 'seconds per segment'
-        default: '15'
       duration:
-        description: 'film duration in seconds (last segment is clipped to it)'
+        description: 'film duration in seconds'
         default: '851.2'
+      segments:
+        description: 'number of segments (keep 20 = one wave at the Free-plan cap)'
+        default: '20'
+      seconds:
+        description: 'seconds per segment, or auto to split the duration evenly'
+        default: 'auto'
       aspect:
         description: '16:9 or 9:16'
         default: '16:9'
@@ -37,6 +41,7 @@ jobs:
     outputs:
       tag: ${{ steps.t.outputs.tag }}
       segs: ${{ steps.s.outputs.segs }}
+      secs: ${{ steps.s.outputs.secs }}
     steps:
       - id: t
         env:
@@ -47,9 +52,12 @@ jobs:
           gh release create "$TAG" -R "${{ inputs.film_repo }}" --title "$TAG" --notes "video-only segments, mux the narration locally"
       - id: s
         run: |
-          python3 - "${{ inputs.segments }}" <<'PY' >> "$GITHUB_OUTPUT"
+          python3 - "${{ inputs.segments }}" "${{ inputs.duration }}" "${{ inputs.seconds }}" <<'PY' >> "$GITHUB_OUTPUT"
           import json,sys
-          print("segs=" + json.dumps(list(range(int(sys.argv[1])))))
+          n=int(sys.argv[1]); dur=float(sys.argv[2]); sec=sys.argv[3]
+          secs = round(dur/n, 2) if sec.strip().lower() in ('auto','') else float(sec)
+          print("segs=" + json.dumps(list(range(n))))
+          print("secs=%.2f" % secs)
           PY
   render:
     needs: prep
@@ -65,20 +73,33 @@ jobs:
           repository: ${{ inputs.film_repo }}
           token: ${{ secrets.FILM_PAT }}
           path: film
-      - name: ffmpeg
+      - name: ffmpeg from cache
+        id: ffcache
+        uses: actions/cache@v4
+        with:
+          path: ~/ffmpeg-bin
+          key: ffmpeg-btbn-linux64-gpl-v1
+      - name: ffmpeg download (cache miss only)
+        if: steps.ffcache.outputs.cache-hit != 'true'
         run: |
-          S=$(date +%s); sudo apt-get update -qq >/dev/null 2>&1; sudo apt-get install -y -qq ffmpeg >/dev/null 2>&1; E=$(date +%s)
-          echo "FFMPEG_INSTALL_SECONDS=$((E-S))"; ffmpeg -version | head -1
+          S=$(date +%s)
+          mkdir -p ~/ffmpeg-bin
+          curl -sL -o /tmp/ff.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+          tar -xJf /tmp/ff.tar.xz -C /tmp
+          cp /tmp/ffmpeg-master-latest-linux64-gpl/bin/ffmpeg /tmp/ffmpeg-master-latest-linux64-gpl/bin/ffprobe ~/ffmpeg-bin/
+          chmod +x ~/ffmpeg-bin/*
+          echo "FFMPEG_FETCH_SECONDS=$(( $(date +%s) - S ))"
       - name: render segment ${{ matrix.seg }}
         working-directory: film
         env:
           ASPECT_RATIO: ${{ inputs.aspect }}
         run: |
-          SEC=${{ inputs.seconds }}; DUR=${{ inputs.duration }}; I=${{ matrix.seg }}
+          export PATH="$HOME/ffmpeg-bin:$PATH"
+          SEC=${{ needs.prep.outputs.secs }}; DUR=${{ inputs.duration }}; I=${{ matrix.seg }}
           START=$(awk -v i="$I" -v s="$SEC" 'BEGIN{printf "%.2f", i*s}')
           END=$(awk -v i="$I" -v s="$SEC" -v d="$DUR" 'BEGIN{e=(i+1)*s; if (e>d) e=d; printf "%.2f", e}')
           OUT="renders/seg_$(printf %02d "$I").mp4"
-          echo "SEG=$I range=$START..$END out=$OUT"
+          echo "SEG=$I range=$START..$END out=$OUT  ffmpeg=$(command -v ffmpeg)  cache_hit=${{ steps.ffcache.outputs.cache-hit }}"
           T0=$(date +%s)
           node tools/jcap.mjs video "$OUT" "$START" "$END" --noaudio --batch ${{ inputs.batch }}
           T1=$(date +%s)
