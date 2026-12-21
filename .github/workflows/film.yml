@@ -1,0 +1,93 @@
+# Renders a Paper Atlas film in parallel segments on GitHub-hosted runners.
+# The engine lives here; the film (script, shot data) stays in a PRIVATE repo and is
+# checked out with a token, so nothing of the film is ever public. Segments are uploaded
+# to a private release on the film repo, never to artifacts (artifacts on a public repo
+# are downloadable by anyone with read access).
+name: film
+on:
+  workflow_dispatch:
+    inputs:
+      film_repo:
+        description: 'owner/repo of the private film'
+        default: ''
+      segments:
+        description: 'number of segments'
+        default: '24'
+      seconds:
+        description: 'seconds per segment'
+        default: '30'
+      aspect:
+        description: '16:9 or 9:16'
+        default: '16:9'
+      draft:
+        description: '1 = fast draft encode'
+        default: '0'
+jobs:
+  prep:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.t.outputs.tag }}
+      segs: ${{ steps.s.outputs.segs }}
+    steps:
+      - id: t
+        env:
+          GH_TOKEN: ${{ secrets.FILM_PAT }}
+        run: |
+          TAG="render-$(date -u +%Y%m%d-%H%M%S)"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          gh release create "$TAG" -R "${{ inputs.film_repo }}" --title "$TAG" --notes "segment assets for $TAG"
+      - id: s
+        run: |
+          python3 - "${{ inputs.segments }}" <<'PY' >> "$GITHUB_OUTPUT"
+          import json,sys
+          print("segs=" + json.dumps(list(range(int(sys.argv[1])))))
+          PY
+  render:
+    needs: prep
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        seg: ${{ fromJSON(needs.prep.outputs.segs) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: engine
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.film_repo }}
+          token: ${{ secrets.FILM_PAT }}
+          path: film
+      - name: stitch engine into the film tree
+        run: |
+          cp -r engine/src/core film/src/
+          mkdir -p film/tools film/fonts
+          cp engine/tools/*.mjs engine/tools/*.py film/tools/
+          cp engine/fonts/* film/fonts/
+          cp engine/index.html engine/sheet.html engine/board.html engine/demo.html film/ 2>/dev/null || true
+          ls film/tools film/src/core | head
+      - name: ffmpeg
+        run: |
+          S=$(date +%s); sudo apt-get update -qq >/dev/null 2>&1; sudo apt-get install -y -qq ffmpeg >/dev/null 2>&1; E=$(date +%s)
+          echo "FFMPEG_INSTALL_SECONDS=$((E-S))"; ffmpeg -version | head -1
+      - name: render segment ${{ matrix.seg }}
+        working-directory: film
+        env:
+          ASPECT_RATIO: ${{ inputs.aspect }}
+        run: |
+          SEC=${{ inputs.seconds }}
+          START=$(python3 -c "print(${{ matrix.seg }} * $SEC)")
+          END=$(python3 -c "print($START + $SEC)")
+          echo "SEG=${{ matrix.seg }} range=$START..$END"
+          T0=$(date +%s)
+          node tools/capture.mjs video "renders/seg_${{ matrix.seg }}.mp4" "$START" "$END" ${{ inputs.draft == '1' && '--draft' || '' }}
+          T1=$(date +%s)
+          echo "STEP_WALL_SECONDS=$((T1-T0))"
+          ls -la renders/
+      - name: upload segment to the private release
+        working-directory: film
+        env:
+          GH_TOKEN: ${{ secrets.FILM_PAT }}
+        run: |
+          gh release upload "${{ needs.prep.outputs.tag }}" "renders/seg_${{ matrix.seg }}.mp4" -R "${{ inputs.film_repo }}" --clobber

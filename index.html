@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Paper Atlas</title>
+<style>
+@font-face { font-family: 'Inter'; font-weight: 900; src: url('fonts/Inter-Black.otf'); }
+@font-face { font-family: 'Inter'; font-weight: 800; src: url('fonts/Inter-Black.otf'); }
+@font-face { font-family: 'Caladea'; font-weight: 700; src: url('fonts/Caladea-Bold.ttf'); }
+html, body { margin: 0; background: #111; width: 100%; height: 100%; overflow: hidden; }
+body { display: flex; align-items: center; justify-content: center; }
+canvas { display: block; max-width: 100vw; max-height: 100vh; width: auto; height: auto; object-fit: contain; }
+body.capture canvas { max-width: none; max-height: none; width: auto; height: auto; }
+#play { position: fixed; font: 900 28px Inter, sans-serif; padding: 18px 36px; border: 0; border-radius: 40px; background: #C8952F; cursor: pointer; }
+</style></head>
+<body><canvas id="cv" width="1080" height="1920"></canvas><button id="play" hidden>▶ PLAY</button>
+<script>
+(async () => {
+  if (location.search.includes('capture')) document.body.className = 'capture';
+  const script = await (await fetch('script.json', { cache: 'no-store' })).json();
+  const requested = new URLSearchParams(location.search).get('aspect') || script.frame?.aspectRatio || '9:16';
+  const sizes = { '16:9': { width: 1920, height: 1080 }, '9:16': { width: 1080, height: 1920 } };
+  const size = sizes[requested];
+  if (!size) throw new Error('Unsupported Paper Atlas frame aspect: ' + requested);
+  window.__PAPER_ATLAS_FRAME__ = { ...size, aspectRatio: requested };
+  const cv = document.getElementById('cv'); cv.width = size.width; cv.height = size.height;
+  document.body.dataset.aspect = requested;
+  await import('./src/main.js');
+})().catch(e => { window.OP = { bootError: String(e.stack || e) }; console.error(e); });
+</script></body></html>
