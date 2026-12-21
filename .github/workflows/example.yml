@@ -55,7 +55,14 @@ jobs:
           T0=$(date +%s)
           node tools/capture.mjs video renders/seg.mp4 "$START" "$END"
           T1=$(date +%s)
-          echo "STEP_WALL_SECONDS=$((T1-T0))"
+          echo "RENDER_WALL_SECONDS=$((T1-T0))"
+      - name: preview (480p, for fast hand-off)
+        run: |
+          export PATH="$HOME/ffmpeg-bin:$PATH"
+          T0=$(date +%s)
+          ffmpeg -v error -y -i renders/seg.mp4 -vf scale=854:480:flags=lanczos -c:v libx264 -preset veryfast -crf 30 -maxrate 200k -bufsize 400k -an -pix_fmt yuv420p renders/preview.mp4
+          T1=$(date +%s)
+          echo "PREVIEW_WALL_SECONDS=$((T1-T0))"
           ls -la renders/
       - uses: actions/upload-artifact@v4
         if: always()

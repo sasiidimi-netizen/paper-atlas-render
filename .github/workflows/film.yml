@@ -103,11 +103,23 @@ jobs:
           T0=$(date +%s)
           node tools/jcap.mjs video "$OUT" "$START" "$END" --noaudio --batch ${{ inputs.batch }}
           T1=$(date +%s)
-          echo "STEP_WALL_SECONDS=$((T1-T0))"
+          echo "RENDER_WALL_SECONDS=$((T1-T0))"
           ffprobe -v error -show_entries format=duration,size -show_entries stream=width,height,nb_frames -of json "$OUT"
+      - name: preview segment ${{ matrix.seg }} (480p, for fast hand-off)
+        working-directory: film
+        run: |
+          export PATH="$HOME/ffmpeg-bin:$PATH"
+          I=${{ matrix.seg }}
+          IN="renders/seg_$(printf %02d "$I").mp4"
+          OUT="renders/preview_$(printf %02d "$I").mp4"
+          T0=$(date +%s)
+          ffmpeg -v error -y -i "$IN" -vf scale=854:480:flags=lanczos -c:v libx264 -preset veryfast -crf 30 -maxrate 200k -bufsize 400k -an -pix_fmt yuv420p "$OUT"
+          T1=$(date +%s)
+          echo "PREVIEW_WALL_SECONDS=$((T1-T0))"
+          ls -la "$IN" "$OUT"
       - name: upload segment to the private release
         working-directory: film
         env:
           GH_TOKEN: ${{ secrets.FILM_PAT }}
         run: |
-          gh release upload "${{ needs.prep.outputs.tag }}" "renders/seg_$(printf %02d ${{ matrix.seg }}).mp4" -R "${{ inputs.film_repo }}" --clobber
+          gh release upload "${{ needs.prep.outputs.tag }}" "renders/seg_$(printf %02d ${{ matrix.seg }}).mp4" "renders/preview_$(printf %02d ${{ matrix.seg }}).mp4" -R "${{ inputs.film_repo }}" --clobber
