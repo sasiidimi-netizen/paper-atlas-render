@@ -1,50 +1,46 @@
 # Paper Atlas render farm
 
-Renders a Paper Atlas film on GitHub-hosted runners instead of one local machine: the film is
-cut into segments, each segment renders in its own job in parallel, and the segments are joined
-afterwards. A 12-minute film is 24 segments of 30 seconds and finishes in about four minutes of
-wall clock.
+Renders a Paper Atlas film on GitHub's runners instead of one local machine: the film is cut into
+segments, every segment renders in its own job at the same time, and the segments are joined after.
+A 14-minute film renders in about four minutes.
 
-This repository holds the **engine** only - the drawing core, `tools/capture.mjs`, the fonts and
-an example film. The **film itself** (script, shot data, `src/shots.js`) lives in a separate
-private repository, so a film is never public.
+## The two repositories
 
-## How a film is rendered
+- **`paper-atlas-render`** (this one, public) - the engine: drawing core, `tools/capture.mjs`, the
+  fonts, the example film, and the workflow that does the rendering. It is public on purpose:
+  standard GitHub runners in public repositories are free and do not touch the account's monthly
+  minutes, so rendering costs nothing. It holds no film of ours.
+- **`jio-film`** and every film after it (private) - the film itself: `script.json`, `data/`,
+  `src/shots.js`, `src/scenes/`. Private, checked out by the workflow with a token. Nobody outside
+  can read it; the segments it produces live in a private release on the same private repo.
 
-The workflow checks the private film repository out with a token, copies the engine into it,
-renders each segment, and uploads every segment to a private release on the film repository.
-Nothing of the film is ever uploaded to this repository, and nothing is uploaded as a workflow
-artifact - artifacts on a public repository are downloadable by anyone with read access.
+Narration never goes to GitHub. Segments render video-only and the voice is muxed locally.
 
-## One-time setup (already done)
+## Render a new film - four steps
 
-1. A private repository for the film, e.g. `jio-film`, containing `script.json`, `data/`,
-   `src/shots.js` and any film-specific code. Audio is not needed and should not be committed.
-2. A repository secret `FILM_PAT` here: a GitHub token that can read the film repository and
-   write its releases. Classic token with `repo` scope works; a fine-grained token limited to
-   that one repository (contents: read and write) is safer.
-3. The engine files in the film repository are overwritten by this workflow on every run, so
-   keep the film's own `src/shots.js` and `data/` - they are what make it that film.
+1. **Push the film** to its private repo: `script.json`, `data/`, `src/`. Nothing else is needed.
+2. **Run the workflow**: Actions -> `film` -> *Run workflow*. Set `film_repo`, `duration` in
+   seconds, and leave `segments` at 20.
+3. **Wait about four minutes.** The segments land in a private release on the film repo.
+4. **Download and mux**: `gh release download <tag> -R <owner>/<film-repo> -D segs`, concat the
+   segments in order with ffmpeg, then mux the narration over the result.
 
-## Each film after that
+`tools/assemble.sh` in the film repo does the concat and the mux if `data/mix.wav` is present
+locally.
 
-1. Push the film to its private repository: `script.json`, `data/lines.json`, `data/words.json`,
-   `src/shots.js`. This is the only content step.
-2. Actions -> **film** -> *Run workflow*: set the film repository, segments (24 for 12 minutes
-   at 30 s each), seconds per segment, and the aspect.
-3. When the run finishes, download the segments from the release on the film repository
-   (`gh release download <tag> -R <owner>/<film-repo>`), join them in order with ffmpeg, and mux
-   the narration over the result locally.
-4. Delete the release when the film is delivered. The repository keeps its own copy of the film;
-   the release is only a transfer.
+## Why 20 segments
+
+GitHub Free runs at most 20 jobs at once. Twenty segments is exactly one wave: every job starts
+immediately and none waits for a slot. More segments add a second wave that mostly idles; fewer
+leave runners unused. Measured on the 851-second film: 57 segments took 3 min 56 s and would have
+cost 64 billed minutes; 20 segments took 3 min 52 s and 38. Same wall clock, 40% less quota.
 
 ## What runs where
 
-- Renderer: `tools/capture.mjs` drives headless Chrome (preinstalled on the runner) frame by
-  frame, pipes JPEGs into ffmpeg. ffmpeg is the one thing the runner lacks, so the workflow
-  installs it first (about 15 seconds).
-- Audio is never rendered here. A film renders silent and the narration is muxed on the local
-  machine.
+- `tools/capture.mjs` drives headless Chrome (preinstalled on the runner) frame by frame and pipes
+  JPEGs into ffmpeg. ffmpeg is fetched once and cached, because a fresh runner does not have it and
+  a slow package mirror once cost two minutes on a single job.
+- The film's own `tools/jcap.mjs` is used when the film ships one; both take the same arguments.
 
 ## Licence
 
