@@ -1,8 +1,14 @@
-# Renders a Paper Atlas film in parallel segments on GitHub-hosted runners.
-# The engine lives here; the film (script, shot data) stays in a PRIVATE repo and is
-# checked out with a token, so nothing of the film is ever public. Segments are uploaded
-# to a private release on the film repo, never to artifacts (artifacts on a public repo
-# are downloadable by anyone with read access).
+# Renders a Paper Atlas / Jio-style film in parallel segments on GitHub-hosted runners.
+#
+# The engine and this workflow live here, in a public repository, because standard runners in
+# public repositories are free and do not draw on the account's included minutes. The film
+# itself (script, shot data, shots.js) stays in a PRIVATE repository and is checked out with a
+# token, so nothing of the film is ever public. Segments are uploaded to a private release on
+# the film repository - never to workflow artifacts, which on a public repository are
+# downloadable by anyone with read access.
+#
+# Audio never goes near this: segments render video-only (--noaudio), and the narration is
+# muxed locally afterwards.
 name: film
 on:
   workflow_dispatch:
@@ -12,16 +18,19 @@ on:
         default: ''
       segments:
         description: 'number of segments'
-        default: '24'
+        default: '57'
       seconds:
         description: 'seconds per segment'
-        default: '30'
+        default: '15'
+      duration:
+        description: 'film duration in seconds (last segment is clipped to it)'
+        default: '851.2'
       aspect:
         description: '16:9 or 9:16'
         default: '16:9'
-      draft:
-        description: '1 = fast draft encode'
-        default: '0'
+      batch:
+        description: 'frames per capture batch'
+        default: '8'
 jobs:
   prep:
     runs-on: ubuntu-latest
@@ -35,7 +44,7 @@ jobs:
         run: |
           TAG="render-$(date -u +%Y%m%d-%H%M%S)"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          gh release create "$TAG" -R "${{ inputs.film_repo }}" --title "$TAG" --notes "segment assets for $TAG"
+          gh release create "$TAG" -R "${{ inputs.film_repo }}" --title "$TAG" --notes "video-only segments, mux the narration locally"
       - id: s
         run: |
           python3 - "${{ inputs.segments }}" <<'PY' >> "$GITHUB_OUTPUT"
@@ -53,20 +62,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          path: engine
-      - uses: actions/checkout@v4
-        with:
           repository: ${{ inputs.film_repo }}
           token: ${{ secrets.FILM_PAT }}
           path: film
-      - name: stitch engine into the film tree
-        run: |
-          cp -r engine/src/core film/src/
-          mkdir -p film/tools film/fonts
-          cp engine/tools/*.mjs engine/tools/*.py film/tools/
-          cp engine/fonts/* film/fonts/
-          cp engine/index.html engine/sheet.html engine/board.html engine/demo.html film/ 2>/dev/null || true
-          ls film/tools film/src/core | head
       - name: ffmpeg
         run: |
           S=$(date +%s); sudo apt-get update -qq >/dev/null 2>&1; sudo apt-get install -y -qq ffmpeg >/dev/null 2>&1; E=$(date +%s)
@@ -76,18 +74,19 @@ jobs:
         env:
           ASPECT_RATIO: ${{ inputs.aspect }}
         run: |
-          SEC=${{ inputs.seconds }}
-          START=$(python3 -c "print(${{ matrix.seg }} * $SEC)")
-          END=$(python3 -c "print($START + $SEC)")
-          echo "SEG=${{ matrix.seg }} range=$START..$END"
+          SEC=${{ inputs.seconds }}; DUR=${{ inputs.duration }}; I=${{ matrix.seg }}
+          START=$(awk -v i="$I" -v s="$SEC" 'BEGIN{printf "%.2f", i*s}')
+          END=$(awk -v i="$I" -v s="$SEC" -v d="$DUR" 'BEGIN{e=(i+1)*s; if (e>d) e=d; printf "%.2f", e}')
+          OUT="renders/seg_$(printf %02d "$I").mp4"
+          echo "SEG=$I range=$START..$END out=$OUT"
           T0=$(date +%s)
-          node tools/capture.mjs video "renders/seg_${{ matrix.seg }}.mp4" "$START" "$END" ${{ inputs.draft == '1' && '--draft' || '' }}
+          node tools/jcap.mjs video "$OUT" "$START" "$END" --noaudio --batch ${{ inputs.batch }}
           T1=$(date +%s)
           echo "STEP_WALL_SECONDS=$((T1-T0))"
-          ls -la renders/
+          ffprobe -v error -show_entries format=duration,size -show_entries stream=width,height,nb_frames -of json "$OUT"
       - name: upload segment to the private release
         working-directory: film
         env:
           GH_TOKEN: ${{ secrets.FILM_PAT }}
         run: |
-          gh release upload "${{ needs.prep.outputs.tag }}" "renders/seg_${{ matrix.seg }}.mp4" -R "${{ inputs.film_repo }}" --clobber
+          gh release upload "${{ needs.prep.outputs.tag }}" "renders/seg_$(printf %02d ${{ matrix.seg }}).mp4" -R "${{ inputs.film_repo }}" --clobber
